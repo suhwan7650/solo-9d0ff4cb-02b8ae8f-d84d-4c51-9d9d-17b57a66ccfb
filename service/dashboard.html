@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>温箱测温间隔诊断 · Sampling Diagnostic</title>
+<style>
+  :root { --bg:#0f172a; --panel:#1e293b; --ink:#e2e8f0; --muted:#94a3b8;
+          --ok:#22c55e; --wait:#f59e0b; --miss:#ef4444; --line:#334155; --accent:#38bdf8; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.5 -apple-system,"Segoe UI",Roboto,"Noto Sans CJK SC","Microsoft YaHei",sans-serif;
+         background:var(--bg); color:var(--ink); }
+  header { padding:18px 24px; border-bottom:1px solid var(--line); display:flex; flex-wrap:wrap; gap:12px;
+           align-items:center; justify-content:space-between; background:#111c33; }
+  h1 { font-size:18px; margin:0; }
+  .state { padding:4px 12px; border-radius:999px; font-weight:700; font-size:12px; letter-spacing:.08em; }
+  .state.running { background:rgba(34,197,94,.15); color:var(--ok); border:1px solid var(--ok); }
+  .state.paused { background:rgba(245,158,11,.15); color:var(--wait); border:1px solid var(--wait); }
+  .state.idle { background:rgba(148,163,184,.15); color:var(--muted); border:1px solid var(--muted); }
+  main { padding:20px 24px; max-width:1100px; margin:0 auto; }
+  .controls { display:flex; flex-wrap:wrap; gap:10px; align-items:end; margin-bottom:18px; }
+  label { display:flex; flex-direction:column; gap:4px; font-size:12px; color:var(--muted); }
+  input[type=text] { background:#0b1220; border:1px solid var(--line); color:var(--ink); border-radius:8px;
+                     padding:8px 10px; min-width:150px; font-size:14px; }
+  button { border:0; border-radius:8px; padding:9px 16px; font-size:14px; font-weight:600; cursor:pointer; color:#06121f; }
+  button.primary { background:var(--accent); }
+  button.warn { background:var(--wait); }
+  button.danger { background:var(--miss); color:#fff; }
+  button.ghost { background:#334155; color:var(--ink); }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:16px; }
+  .gear { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:16px; }
+  .gear h2 { margin:0 0 2px; font-size:16px; display:flex; justify-content:space-between; align-items:center; }
+  .gear .meta { color:var(--muted); font-size:12px; margin-bottom:12px; }
+  .bucket { margin:10px 0; }
+  .bucket .title { font-size:12px; font-weight:700; letter-spacing:.1em; margin-bottom:6px; display:flex; justify-content:space-between; }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; min-height:26px; }
+  .chip { border-radius:7px; padding:3px 9px; font-variant-numeric:tabular-nums; font-weight:700; font-size:13px; }
+  .chip.sampled { background:rgba(34,197,94,.18); color:#86efac; border:1px solid rgba(34,197,94,.5); }
+  .chip.pending { background:rgba(245,158,11,.18); color:#fcd34d; border:1px solid rgba(245,158,11,.5); }
+  .chip.missed { background:rgba(239,68,68,.18); color:#fca5a5; border:1px solid rgba(239,68,68,.5); }
+  .empty { color:var(--muted); font-size:12px; }
+  .next { margin-top:12px; font-size:12px; color:var(--muted); border-top:1px dashed var(--line); padding-top:8px; }
+  footer { padding:14px 24px; color:var(--muted); font-size:12px; text-align:center; }
+  #toast { position:fixed; right:18px; bottom:18px; background:#0b1220; border:1px solid var(--accent);
+           padding:10px 14px; border-radius:10px; opacity:0; transition:opacity .25s; max-width:380px; }
+  #toast.show { opacity:1; }
+  .events { margin-top:22px; background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:14px 16px; }
+  .events h3 { margin:0 0 8px; font-size:14px; }
+  table { width:100%; border-collapse:collapse; font-size:12px; }
+  td,th { text-align:left; padding:4px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--muted); font-weight:600; }
+  .err { color:#fca5a5; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>🌡️ 温箱测温间隔 · 换档漏采诊断</h1>
+    <div style="color:var(--muted);font-size:12px">按档列出 实采 / 待采 / 漏采 拍号 · 每 1s 自动刷新，查询不影响取样</div>
+  </div>
+  <span id="stateBadge" class="state idle">IDLE</span>
+</header>
+
+<main>
+  <section class="controls">
+    <label>旧档/启动间隔 (ms)
+      <input id="startInterval" type="text" value="1000" inputmode="numeric">
+    </label>
+    <button class="primary" onclick="act('start', {interval_ms: num('startInterval')})">启动/重置取样</button>
+    <button class="warn" onclick="act('pause')">暂停</button>
+    <button class="primary" onclick="act('resume')">恢复</button>
+    <label>新档间隔 (ms)
+      <input id="shiftInterval" type="text" value="500" inputmode="numeric">
+    </label>
+    <button class="danger" onclick="act('shift', {interval_ms: num('shiftInterval')})">换档</button>
+    <button class="ghost" onclick="act('reset')">清空会话</button>
+    <label style="flex-direction:row;align-items:center;gap:6px;padding-bottom:9px">
+      <input type="checkbox" id="auto" checked> 自动刷新
+    </label>
+  </section>
+
+  <div id="gears" class="grid"><div class="empty">加载中…</div></div>
+
+  <section class="events">
+    <h3>操作与判定事件</h3>
+    <table>
+      <thead><tr><th>相对时间</th><th>事件</th><th>详情</th></tr></thead>
+      <tbody id="events"><tr><td colspan="3" class="empty">暂无事件</td></tr></tbody>
+    </table>
+  </section>
+</main>
+
+<footer>
+  Diagnostic API · Python stdlib · timer-driven engine · companion Linux ELF sample in <code>elf/elf_sampler.c</code>
+</footer>
+<div id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+function num(id){ const v = parseFloat($(id).value); if (!Number.isFinite(v) || v <= 0) throw new Error('间隔必须是正数(ms)'); return v; }
+function chips(arr, cls){
+  if (!arr || arr.length === 0) return '<span class="empty">—</span>';
+  return arr.map(n => `<span class="chip ${cls}">${n}</span>`).join('');
+}
+function esc(s){ return String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+let toastTimer;
+function toast(msg, isErr){ const t=$('toast'); t.textContent=msg; t.style.borderColor = isErr ? 'var(--miss)' : 'var(--accent)'; t.classList.add('show'); clearTimeout(toastTimer); toastTimer=setTimeout(()=>t.classList.remove('show'), 3500); }
+
+async function act(name, body){
+  try {
+    const opt = { method:'POST', headers:{'Content-Type':'application/json'} };
+    if (body) opt.body = JSON.stringify(body);
+    const r = await fetch('/api/' + name, opt);
+    const data = await r.json();
+    if (!r.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + r.status));
+    toast(name + ' 已受理');
+    await refresh();
+  } catch(e){ toast(e.message, true); }
+}
+
+function render(d){
+  const s = d.session || {};
+  const badge = $('stateBadge');
+  badge.textContent = (s.state || 'idle').toUpperCase();
+  badge.className = 'state ' + (s.state || 'idle');
+  const box = $('gears');
+  if (!d.gears || d.gears.length === 0){ box.innerHTML = '<div class="empty">尚无取样档位，请先“启动/重置取样”。</div>'; }
+  else {
+    box.innerHTML = d.gears.map(g => `
+      <article class="gear">
+        <h2><span>档位 #${g.gear}</span>
+          <span style="font-size:11px;color:${g.status==='closed'?'var(--muted)':'var(--ok)'}">${g.status==='closed'?'已封档':'当前档'}</span>
+        </h2>
+        <div class="meta">间隔 ${g.interval_ms} ms · 锚点 ${g.anchor_ms} ms${g.closed_ms!=null ? ' · 封档于 '+g.closed_ms+' ms' : ''}
+          · 计数 采${g.counts.sampled}/待${g.counts.pending}/漏${g.counts.missed}</div>
+        <div class="bucket"><div class="title"><span>实采 SAMPLED</span><span>${g.counts.sampled}</span></div><div class="chips">${chips(g.sampled,'sampled')}</div></div>
+        <div class="bucket"><div class="title"><span>待采 PENDING（到期未采）</span><span>${g.counts.pending}</span></div><div class="chips">${chips(g.pending,'pending')}</div></div>
+        <div class="bucket"><div class="title"><span>漏采 MISSED</span><span>${g.counts.missed}</span></div><div class="chips">${chips(g.missed,'missed')}</div></div>
+        <div class="next">${g.upcoming ? `下一拍 #${g.upcoming.beat} · 截止 ${g.upcoming.deadline_ms} ms · ${Math.round(g.upcoming.due_in_ms)} ms 后到期` : '该档已结束，无后续拍'}</div>
+      </article>`).join('');
+  }
+  const ev = (d.events || []).slice().reverse().slice(0, 30);
+  $('events').innerHTML = ev.length ? ev.map(e => `<tr>
+      <td>${e.t_ms==null?'—':e.t_ms+' ms'}</td>
+      <td><b>${esc(e.type)}</b></td>
+      <td>${esc(JSON.stringify(Object.fromEntries(Object.entries(e).filter(([k])=>!['seq','type','t_ms','wall_utc'].includes(k)))) )}</td>
+    </tr>`).join('') : '<tr><td colspan="3" class="empty">暂无事件</td></tr>';
+}
+
+async function refresh(){
+  try {
+    const r = await fetch('/api/report', { cache:'no-store' });
+    render(await r.json());
+  } catch(e){ /* keep last render; show nothing noisy */ }
+}
+setInterval(()=>{ if ($('auto').checked) refresh(); }, 1000);
+refresh();
+</script>
+</body>
+</html>

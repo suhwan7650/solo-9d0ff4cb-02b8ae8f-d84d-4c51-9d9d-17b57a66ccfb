@@ -1,0 +1,6 @@
+# The diagnostic service requires only the Python 3.11+ standard library
+# (http.server, threading, json, ...). No third-party packages are needed,
+# which keeps the Docker image small and the compose startup dependency-free.
+#
+# The companion ELF sample is built with gcc from elf/elf_sampler.c (see
+# Makefile / Dockerfile); it links only against glibc and uses Linux timerfd.

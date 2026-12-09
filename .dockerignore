@@ -1,0 +1,17 @@
+# Keep the build context small. The image needs service/, elf/ source and the
+# prebuilt bin/elf-sampler; everything else is host-side verification tooling.
+.git
+.git/**
+.gitignore
+**/__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+tmp-e2e-server.log
+tmp-*.log
+docs/
+tests/
+scripts/
+/tmp/

@@ -1,0 +1,60 @@
+# Docker Compose for the chamber sampling diagnostic service.
+#
+#   docker compose up --build            # start the API on http://localhost:8080
+#   docker compose up -d --build        # detached
+#   docker compose logs -f diagnostic-api
+#
+# Optional one-shot ELF sample profiles (the ELF is built from elf/elf_sampler.c
+# inside the image and is also installed at /usr/local/bin/elf-sampler):
+#   docker compose --profile demo run --rm elf-scenario   # standalone timerfd demo
+#   docker compose --profile demo up elf-drive             # ELF drives the API
+#
+# Override the host port with DIAG_PORT=9090 docker compose up --build
+
+services:
+  diagnostic-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: chamber-diagnostic-api:latest
+    container_name: chamber-diagnostic-api
+    ports:
+      - "${DIAG_PORT:-8080}:8080"
+    environment:
+      DIAG_API_HOST: "0.0.0.0"
+      DIAG_API_PORT: "8080"
+      DIAG_DEFAULT_INTERVAL_MS: "${DIAG_DEFAULT_INTERVAL_MS:-1000}"
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import json,urllib.request; r=json.load(urllib.request.urlopen('http://127.0.0.1:8080/api/health',timeout=2)); raise SystemExit(0 if r.get('ok') else 1)"
+      interval: 5s
+      timeout: 3s
+      start_period: 2s
+      retries: 12
+
+  # Standalone canonical scenario executed by the real timerfd ELF.
+  elf-scenario:
+    profiles: ["demo"]
+    image: chamber-diagnostic-api:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["elf-sampler", "--demo"]
+    restart: "no"
+
+  # Timerfd-driven ELF acting as an HTTP client against the API service.
+  elf-drive:
+    profiles: ["demo"]
+    image: chamber-diagnostic-api:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      diagnostic-api:
+        condition: service_healthy
+    command: ["elf-sampler", "--drive", "http://diagnostic-api:8080"]
+    restart: "no"
